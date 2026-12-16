@@ -1,0 +1,87 @@
+name: Render Dasrath Manjhi video
+
+# Put this file at  .github/workflows/render.yml
+# Put dasrath_manjhi_project.zip in the root of the repo (same level as the .github folder).
+
+on:
+  workflow_dispatch:
+    inputs:
+      tabs:
+        description: "Chrome tabs per job (2 is safe; public repos can use 3 or 4)"
+        default: "2"
+
+env:
+  VIDEO: "03_dasrath"
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5]   # 6 parts x 342 frames = all 2051 frames
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Unpack project
+        run: unzip -q dasrath_manjhi_project.zip -d project
+
+      - name: Browser libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libdbus-1-3 libatk1.0-0 libgbm-dev libasound2t64 libxrandr2 libxkbcommon-dev libxfixes3 libxcomposite1 libxdamage1 libatk-bridge2.0-0 libpango-1.0-0 libcairo2 libcups2
+
+      - name: Install
+        working-directory: project
+        run: npm install --no-audit --no-fund
+
+      - name: Render this part (no audio)
+        working-directory: project
+        run: |
+          START=$(( ${{ matrix.part }} * 342 ))
+          END=$(( START + 341 ))
+          if [ "$END" -gt 2050 ]; then END=2050; fi
+          mkdir -p ../out
+          npx remotion render src/index.ts Video ../out/part${{ matrix.part }}.mp4 \
+            --frames=$START-$END --codec h264 --crf 14 --muted \
+            --concurrency=${{ inputs.tabs }} --gl=swangle --timeout=600000
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: out/part${{ matrix.part }}.mp4
+
+  assemble:
+    needs: render
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          merge-multiple: true
+          path: parts
+
+      - name: Join the parts and add your voiceover (unchanged)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          unzip -q dasrath_manjhi_project.zip 'public/dasrath/voice.wav' -d project
+          for i in 0 1 2 3 4 5; do echo "file 'parts/part$i.mp4'" >> list.txt; done
+          ffmpeg -y -f concat -safe 0 -i list.txt -i project/public/dasrath/voice.wav \
+            -map 0:v -map 1:a -c:v copy -c:a aac -b:a 320k -shortest dasrath_manjhi.mp4
+
+      - name: Publish the MP4 as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: video-${{ github.run_number }}
+          name: Dasrath Manjhi video (run ${{ github.run_number }})
+          files: dasrath_manjhi.mp4
